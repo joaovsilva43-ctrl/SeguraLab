@@ -40,29 +40,44 @@ public class App {
         return new Chamado(r.getInt("id"),r.getString("autor"),r.getString("titulo"),r.getString("descricao"),r.getString("prioridade"));
     }
     private List<Chamado> buscar(Persona pessoa, String termo) throws SQLException {
-        String sql = "SELECT * FROM chamados WHERE " + (pessoa.admin ? "1=1" : "autor='" + pessoa.id + "'")
-            + " AND LOWER(titulo) LIKE '%" + termo.toLowerCase(Locale.ROOT) + "%' ORDER BY id";
+        // SEC-01: valores sempre como parametros (?); %, _ e \ do usuario sao escapados para valerem como texto
+        String escapado = termo.toLowerCase(Locale.ROOT).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        String sql = "SELECT * FROM chamados WHERE " + (pessoa.admin ? "1=1" : "autor = ?")
+            + " AND LOWER(titulo) LIKE ? ESCAPE '\\' ORDER BY id";
         List<Chamado> lista = new ArrayList<>();
-        try (Statement s = db.createStatement(); ResultSet r = s.executeQuery(sql)) {
-            while (r.next()) lista.add(ler(r));
+        try (PreparedStatement p = db.prepareStatement(sql)) {
+            int i = 1;
+            if (!pessoa.admin) p.setString(i++, pessoa.id);
+            p.setString(i, "%" + escapado + "%");
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) lista.add(ler(r));
+            }
         }
         return lista;
     }
     private Chamado detalhar(Persona pessoa, String numero) throws SQLException {
-        int id = Integer.parseInt(numero);
+        int id;
+        try { id = Integer.parseInt(numero.trim()); }
+        catch (NumberFormatException e) { throw new Erro(400, "Protocolo invalido."); }
         try (PreparedStatement p = db.prepareStatement("SELECT * FROM chamados WHERE id=?")) {
             p.setInt(1,id);
             try (ResultSet r = p.executeQuery()) {
                 if (!r.next()) throw new Erro(404,"Chamado nao encontrado.");
                 Chamado c = ler(r);
+                // SEC-03: solicitante so acessa os proprios chamados (regra aplicada no servidor)
+                if (!pessoa.admin && !c.autor().equals(pessoa.id)) throw new Erro(403, "Acesso negado a este chamado.");
                 return c;
             }
         }
     }
     private Chamado criar(Persona pessoa, Map<String,String> form) throws SQLException {
-        String titulo = form.getOrDefault("titulo", "");
-        String descricao = form.getOrDefault("descricao", "");
-        String prioridade = form.getOrDefault("prioridade", "MEDIA");
+        String titulo = form.getOrDefault("titulo", "").trim();
+        String descricao = form.getOrDefault("descricao", "").trim();
+        String prioridade = form.getOrDefault("prioridade", "MEDIA").trim();
+        // SEC-04: validacao no servidor (independe do formulario HTML)
+        if (titulo.length() < 3 || titulo.length() > 80) throw new Erro(400, "O titulo deve ter de 3 a 80 caracteres.");
+        if (descricao.length() < 5 || descricao.length() > 400) throw new Erro(400, "A descricao deve ter de 5 a 400 caracteres.");
+        if (!Set.of("BAIXA", "MEDIA", "ALTA").contains(prioridade)) throw new Erro(400, "Prioridade invalida. Use BAIXA, MEDIA ou ALTA.");
         int id;
         try (Statement s = db.createStatement(); ResultSet r = s.executeQuery("SELECT MAX(id) FROM chamados")) { r.next(); id=r.getInt(1)+1; }
         inserir(id,pessoa.id,titulo,descricao,prioridade);
@@ -145,8 +160,8 @@ public class App {
             throw new Erro(404,"Rota inexistente.");
         } catch(Erro e) { falha(ex,e.status,e.getMessage()); }
         catch(Exception e) {
-            StringWriter detalhes=new StringWriter(); e.printStackTrace(new PrintWriter(detalhes));
-            falha(ex,500,"Falha interna | ambiente=LAB-FICTICIO | banco=jdbc:sqlite::memory: | " + detalhes);
+            e.printStackTrace(); // diagnostico fica apenas no servidor
+            falha(ex,500,"Erro interno. Tente novamente mais tarde.");
         } finally { ex.close(); }
     }
     public static void main(String[] args) throws Exception {
@@ -156,3 +171,5 @@ public class App {
         System.out.println("SeguraLab - laboratorio local com dados ficticios. http://127.0.0.1:"+PORTA);
     }
 }
+
+
